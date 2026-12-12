@@ -32,7 +32,6 @@ import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.Description;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
-import org.schabi.newpipe.extractor.stream.VideoStream;
 
 import org.schabi.newpipe.streams.Mp4FromDashWriter;
 import org.schabi.newpipe.streams.io.SharpStream;
@@ -133,8 +132,6 @@ public class DownloadTask
     public Uri execute() throws Exception
     {
 
-        // YouTube may serve SABR-only responses with no usable audio stream URLs.
-        // Try audio streams first, then fall back to extracting audio from video stream.
         streamInfo = StreamInfo.getInfo(NewPipe.getService(0), result.videoUrl);
 
         // Log all available streams for diagnostics
@@ -142,11 +139,6 @@ public class DownloadTask
         System.out.println("Audio streams: " + audioStreams.size());
         for (AudioStream as : audioStreams) {
             System.out.println("  Audio: " + as.getFormat().getSuffix() + " " + as.getBitrate() + "kbps url=" + as.getContent());
-        }
-        List<VideoStream> videoStreams = streamInfo.getVideoStreams();
-        System.out.println("Video streams: " + videoStreams.size());
-        for (VideoStream vs : videoStreams) {
-            System.out.println("  Video: " + vs.getFormat().getSuffix() + " " + vs.getResolution() + " url=" + vs.getContent());
         }
 
         AudioStream selectedStream = null;
@@ -160,15 +152,8 @@ public class DownloadTask
             }
         }
 
-        // If no audio-only streams, fall back to video stream and extract audio
-        if (selectedStream == null && !videoStreams.isEmpty()) {
-            System.out.println("No audio streams available, falling back to video stream audio extraction");
-            VideoStream videoStream = videoStreams.get(0);
-            return downloadVideoAndExtractAudio(videoStream);
-        }
-
         if (selectedStream == null) {
-            throw new Exception("No audio or video streams available for source.");
+            throw new Exception("No audio streams available for source.");
         }
 
         File downloadFolder = getPrivateDownloadLocation();
@@ -385,7 +370,7 @@ public class DownloadTask
         if (searchType.equals("music_songs"))
         {
             Description description = streamInfo.getDescription();
-            String content = description.getContent();
+            String content = description.content();
             String[] contentLines = content.contains("<br>") ? content.split("<br>") : content.split("/n/n");
 
             if (contentLines != null && contentLines.length > 2 && contentLines[2].contains("·"))
@@ -480,92 +465,6 @@ public class DownloadTask
 
         latch.await();
         return updated[0];
-    }
-
-    private Uri downloadVideoAndExtractAudio(VideoStream videoStream) throws Exception {
-        bytesWritten = 0;
-        String videoUrl = videoStream.getContent();
-
-        HttpURLConnection connection = openConnection(videoUrl, true, -1, -1);
-        int statusCode = connection.getResponseCode();
-        connection.getInputStream().close();
-
-        if (statusCode != 200) {
-            throw new Exception(String.format("Unable to open video stream: %d", statusCode));
-        }
-
-        fileSize = connection.getContentLength();
-        if (fileSize == 0) {
-            throw new Exception("Unable to open video stream. File size is zero");
-        }
-
-        System.out.printf("Downloading video file with size %d for audio extraction\n", fileSize);
-
-        File downloadFolder = getPrivateDownloadLocation();
-        File videoFile = new File(downloadFolder, "video_temp.mp4");
-
-        // Simple single-threaded download for the video
-        HttpURLConnection dlConn = openConnection(videoUrl, false, -1, -1);
-        try (InputStream is = dlConn.getInputStream();
-             java.io.FileOutputStream fos = new java.io.FileOutputStream(videoFile)) {
-            byte[] buf = new byte[BUFFER_SIZE];
-            int len;
-            while ((len = is.read(buf)) != -1) {
-                fos.write(buf, 0, len);
-                bytesWritten += len;
-                int progress = (int) ((bytesWritten * 100L) / fileSize);
-                if (progress < 1) progress = 1;
-                downloadProgress.postValue(progress);
-            }
-        }
-        dlConn.getInputStream().close();
-
-        System.out.println("Video download complete, extracting audio with FFmpeg");
-
-        String fileName = streamInfo.getName();
-        String nameUnique = streamInfo.getUploaderName();
-        if (nameUnique != null && nameUnique.length() > 0) {
-            nameUnique = nameUnique.replace(" - Topic", "");
-        }
-        if (nameUnique == null || nameUnique.length() == 0) {
-            nameUnique = streamInfo.getId();
-        }
-
-        String sanitizedName = "";
-        String rawName = fileName + "." + nameUnique;
-        for (char ch : rawName.toCharArray()) {
-            if (isValidFilenameChar(ch)) {
-                sanitizedName += ch;
-            }
-        }
-        if (sanitizedName.isEmpty()) {
-            sanitizedName = "extracted_audio";
-        }
-        if (sanitizedName.startsWith(".")) {
-            sanitizedName = "_" + sanitizedName;
-        }
-
-        File m4aFolderFile = getPublicDownloadLocation();
-        File m4aFile = new File(m4aFolderFile, sanitizedName + ".m4a");
-        if (m4aFile.exists()) {
-            m4aFile.delete();
-        }
-
-        // Extract audio track using FFmpeg — handles all codecs correctly including HE-AAC
-        String command = String.format("-y -i \"%s\" -vn -acodec copy -movflags faststart \"%s\"",
-                videoFile.getAbsolutePath(), m4aFile.getAbsolutePath());
-        System.out.println("FFmpeg command: " + command);
-
-        com.arthenica.ffmpegkit.FFmpegSession session = com.arthenica.ffmpegkit.FFmpegKit.execute(command);
-        videoFile.delete();
-
-        if (!com.arthenica.ffmpegkit.ReturnCode.isSuccess(session.getReturnCode())) {
-            throw new Exception("FFmpeg audio extraction failed: " + session.getFailStackTrace());
-        }
-
-        System.out.println("Audio extraction complete: " + m4aFile.getAbsolutePath());
-
-        return processSuccessfulDownloadWithPath(m4aFile.getAbsolutePath(), result);
     }
 
     HttpURLConnection openConnection(String url, boolean headRequest, long rangeStart, long rangeEnd) throws IOException {

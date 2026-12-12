@@ -56,6 +56,9 @@ import com.google.android.exoplayer2.audio.AudioSink;
 import com.google.android.exoplayer2.audio.DefaultAudioSink;
 import com.google.android.exoplayer2.audio.TeeAudioProcessor;
 import com.google.android.exoplayer2.source.DefaultMediaSourceFactory;
+import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.MergingMediaSource;
+import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultDataSourceFactory;
 import com.google.android.material.progressindicator.CircularProgressIndicator;
@@ -461,58 +464,78 @@ public class MainActivity extends AppCompatActivity
 
             StreamInfo streamInfo = StreamInfo.getInfo(NewPipe.getService(0), result.videoUrl);
 
+            // Older responses carried a single mp4 with both video and audio. Use it when present.
             TreeMap<String,VideoStream> orderedMp4Streams = new TreeMap<>();
-            List<VideoStream> videoStreams = streamInfo.getVideoStreams();
-            for(VideoStream videoStream: videoStreams)
+            for(VideoStream videoStream: streamInfo.getVideoStreams())
             {
                 if (videoStream.getFormat().getSuffix().compareToIgnoreCase("mp4")==0)
                 {
                     orderedMp4Streams.put(videoStream.resolution,videoStream);
                 }
             }
-
-            /*
-            YoutubeDLRequest request = new YoutubeDLRequest(url);
-            // best stream containing video+audio
-            request.addOption("-f", "best");
-            return YoutubeDL.getInstance().getInfo(request);
-            */
-
             if (orderedMp4Streams.size() > 0)
             {
-                return orderedMp4Streams.firstEntry().getValue();
+                return new String[]{orderedMp4Streams.firstEntry().getValue().getContent(), null};
             }
-            return null;
+
+            // Otherwise YouTube sends audio and video separately. Take the best m4a audio
+            // (the same choice the download makes) and a small H.264 picture to go with it.
+            AudioStream audio = null;
+            for (AudioStream audioStream : streamInfo.getAudioStreams())
+            {
+                if (audioStream.getFormat().getSuffix().compareToIgnoreCase("m4a") == 0
+                        && (audio == null || audioStream.getBitrate() > audio.getBitrate()))
+                {
+                    audio = audioStream;
+                }
+            }
+            if (audio == null)
+            {
+                throw new Exception("No playable streams available for source.");
+            }
+
+            VideoStream video = null;
+            for (VideoStream videoStream : streamInfo.getVideoOnlyStreams())
+            {
+                String codec = videoStream.getCodec();
+                if (videoStream.getFormat().getSuffix().compareToIgnoreCase("mp4") != 0
+                        || codec == null || !codec.startsWith("avc")
+                        || videoStream.getHeight() > 360)
+                {
+                    continue;
+                }
+                if (video == null || videoStream.getHeight() > video.getHeight())
+                {
+                    video = videoStream;
+                }
+            }
+
+            return new String[]{audio.getContent(), video == null ? null : video.getContent()};
         })
                 .subscribeOn(Schedulers.newThread())
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(streamInfo -> {
+                .subscribe(streamUrls -> {
 
-                    String videoUrl = streamInfo.getUrl();
-                    if (TextUtils.isEmpty(videoUrl)) {
-                        Toast.makeText(this, "failed to get stream url", Toast.LENGTH_LONG).show();
-                        runOnUiThread(() -> {
-                            result.streamLoading = false;
-                            searchResultAdapter.refresh(result.index, result);
-                        });
-                    }
-                    else
+                    DataSource.Factory dsf = new DefaultDataSourceFactory(this, "Agent User");
+                    MediaSource mediaSource = new ProgressiveMediaSource.Factory(dsf)
+                            .createMediaSource(MediaItem.fromUri(streamUrls[0]));
+                    if (streamUrls[1] != null)
                     {
-                        MediaItem mediaItem = MediaItem.fromUri(videoUrl);
-                        exoPlayer.setMediaItem(mediaItem);
-                        exoPlayer.setPlayWhenReady(true);
-                        exoPlayer.prepare();
-
-                        playerPosition = result.index;
-                        result.exoPlayer = exoPlayer;
-                        result.levelMeterAudioBufferSink = levelMeterAudioBufferSink;
-
-                        runOnUiThread(() -> {
-                            result.streamLoading = false;
-                            searchResultAdapter.refresh(result.index, result);
-                        });
-
+                        mediaSource = new MergingMediaSource(mediaSource,
+                                new ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(streamUrls[1])));
                     }
+                    exoPlayer.setMediaSource(mediaSource);
+                    exoPlayer.setPlayWhenReady(true);
+                    exoPlayer.prepare();
+
+                    playerPosition = result.index;
+                    result.exoPlayer = exoPlayer;
+                    result.levelMeterAudioBufferSink = levelMeterAudioBufferSink;
+
+                    runOnUiThread(() -> {
+                        result.streamLoading = false;
+                        searchResultAdapter.refresh(result.index, result);
+                    });
                 }, e ->
                 {
                     if(BuildConfig.DEBUG) Log.e(TAG,  "failed to get stream info", e);

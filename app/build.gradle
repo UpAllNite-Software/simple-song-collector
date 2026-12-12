@@ -23,8 +23,8 @@ android {
         //noinspection ExpiredTargetSdkVersion
         targetSdkVersion 34
         compileSdk 34
-        versionCode 29
-        versionName "1.0.29"
+        versionCode 30
+        versionName "1.0.30"
         multiDexEnabled true
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
@@ -60,8 +60,8 @@ android {
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.0.4'
 
-    implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
-    implementation 'com.github.UpAllNite-Software:NewPipeExtractor:58ed44bd7ab2271d744eb027c74f0a97e7200079'
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+    implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
 
     implementation ('org.mozilla:rhino') {
         version {
