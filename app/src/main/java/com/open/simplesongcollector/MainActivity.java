@@ -59,6 +59,9 @@ import com.google.android.exoplayer2.source.DefaultMediaSourceFactory;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.MergingMediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
+import com.google.android.exoplayer2.source.dash.DashMediaSource;
+import com.google.android.exoplayer2.source.dash.manifest.DashManifest;
+import com.google.android.exoplayer2.source.dash.manifest.DashManifestParser;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultDataSourceFactory;
 import com.google.android.material.progressindicator.CircularProgressIndicator;
@@ -73,16 +76,19 @@ import org.jaudiotagger.tag.images.ArtworkFactory;
 import org.json.JSONObject;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.search.SearchInfo;
+import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.Stream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
@@ -437,6 +443,27 @@ public class MainActivity extends AppCompatActivity
 
     }
 
+    // YouTube slows a request for a whole audio-only or video-only file down to about
+    // playback speed, which stalls the preview. Describing the file as DASH (the same thing
+    // the NewPipe player does) makes ExoPlayer ask for it in short pieces, which are not slowed.
+    private MediaSource buildSeparateStreamSource(DataSource.Factory dsf, Stream stream, long durationSeconds)
+    {
+        Uri uri = Uri.parse(stream.getContent());
+        try
+        {
+            String manifest = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(
+                    stream.getContent(), stream.getItagItem(), durationSeconds);
+            DashManifest dashManifest = new DashManifestParser().parse(uri,
+                    new ByteArrayInputStream(manifest.getBytes(StandardCharsets.UTF_8)));
+            return new DashMediaSource.Factory(dsf).createMediaSource(dashManifest, MediaItem.fromUri(uri));
+        }
+        catch (Exception e)
+        {
+            if(BuildConfig.DEBUG) Log.e(TAG, "could not describe stream as DASH, playing it as a plain file", e);
+            return new ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(uri));
+        }
+    }
+
     private void startStream(YouTubeSearchResult result)
     {
         resetPlayer();
@@ -464,6 +491,8 @@ public class MainActivity extends AppCompatActivity
 
             StreamInfo streamInfo = StreamInfo.getInfo(NewPipe.getService(0), result.videoUrl);
 
+            DataSource.Factory dsf = new DefaultDataSourceFactory(this, "Agent User");
+
             // Older responses carried a single mp4 with both video and audio. Use it when present.
             TreeMap<String,VideoStream> orderedMp4Streams = new TreeMap<>();
             for(VideoStream videoStream: streamInfo.getVideoStreams())
@@ -475,7 +504,8 @@ public class MainActivity extends AppCompatActivity
             }
             if (orderedMp4Streams.size() > 0)
             {
-                return new String[]{orderedMp4Streams.firstEntry().getValue().getContent(), null};
+                return new ProgressiveMediaSource.Factory(dsf)
+                        .createMediaSource(MediaItem.fromUri(orderedMp4Streams.firstEntry().getValue().getContent()));
             }
 
             // Otherwise YouTube sends audio and video separately. Take the best m4a audio
@@ -510,20 +540,18 @@ public class MainActivity extends AppCompatActivity
                 }
             }
 
-            return new String[]{audio.getContent(), video == null ? null : video.getContent()};
+            MediaSource mediaSource = buildSeparateStreamSource(dsf, audio, streamInfo.getDuration());
+            if (video != null)
+            {
+                mediaSource = new MergingMediaSource(mediaSource,
+                        buildSeparateStreamSource(dsf, video, streamInfo.getDuration()));
+            }
+            return mediaSource;
         })
                 .subscribeOn(Schedulers.newThread())
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(streamUrls -> {
+                .subscribe(mediaSource -> {
 
-                    DataSource.Factory dsf = new DefaultDataSourceFactory(this, "Agent User");
-                    MediaSource mediaSource = new ProgressiveMediaSource.Factory(dsf)
-                            .createMediaSource(MediaItem.fromUri(streamUrls[0]));
-                    if (streamUrls[1] != null)
-                    {
-                        mediaSource = new MergingMediaSource(mediaSource,
-                                new ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(streamUrls[1])));
-                    }
                     exoPlayer.setMediaSource(mediaSource);
                     exoPlayer.setPlayWhenReady(true);
                     exoPlayer.prepare();
