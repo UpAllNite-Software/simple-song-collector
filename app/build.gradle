@@ -50,6 +50,13 @@ android {
     }
     namespace 'com.open.simplesongcollector'
 
+    dependenciesInfo {
+        // Leave out the Google-encrypted dependency list that the build tools add to the
+        // signing block. IzzyOnDroid flags it because nobody but Google can read it.
+        includeInApk = false
+        includeInBundle = false
+    }
+
     tasks.withType(JavaCompile) {
         options.compilerArgs << '-Xlint:unchecked'
         options.deprecation = true
